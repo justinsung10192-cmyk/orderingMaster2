@@ -1429,11 +1429,13 @@ async function handleAction(action, target) {
       break;
     }
     case 'del-store': openConfirm('刪除店家', '刪除後該店家的菜單會隱藏，但既有場次與訂單紀錄仍會保留。確定嗎？', async () => { await api('adminDeleteStore', { storeId: target.getAttribute('data-store') }); toast('店家已刪除。', 'success'); render(); }); break;
+    case 'price-adjust': (await getAdmin()).openPriceAdjustModal(target.getAttribute('data-store')); break;
     case 'add-item': (await getAdmin()).openItemEditor(target.getAttribute('data-store')); break;
     case 'edit-item': (await getAdmin()).openItemEditor(null, target.getAttribute('data-item')); break;
     case 'del-item': openConfirm('刪除品項', '確定要刪除這個品項嗎？', async () => { await api('adminDeleteMenuItem', { itemId: target.getAttribute('data-item') }); render(); }); break;
     case 'ai-scan': (await getAdmin()).openAiScan(target.getAttribute('data-store')); break;
     case 'monthly-menu': (await getAdmin()).openMonthlyScan(); break;
+    case 'lunch-crawl': await busy(async () => (await getAdmin()).openLunchCrawlModal()); break;
     case 'save-vendor-items': await (await getAdmin()).saveVendorItems(); break;
     case 'del-daily-item': openConfirm('刪除此品項', '將刪除此每日菜單品項，確定嗎？', async () => { await api('adminDeleteDailyMenuItem', { itemId: target.getAttribute('data-item') }); toast('已刪除。', 'success'); await refreshAdmin(); }); break;
     case 'clear-daily': { const month = state.admin.dailyMonth || todayString().slice(0, 7); openConfirm('一鍵刪除每日菜單', `將刪除 ${month} 月所有每日菜單（品項與對應場次），確定嗎？`, async () => { const r = await api('adminClearDailyMenus', { month }); toast(`已刪除 ${r.deletedItems} 個品項、${r.deletedSessions} 個場次${r.refundedOrders ? `、退款 ${r.refundedOrders} 筆訂單` : ''}。`, 'success'); await refreshAdmin(); }); break; }
@@ -1471,6 +1473,7 @@ async function handleAction(action, target) {
     }
     case 'add-session': (await getAdmin()).openSessionEditor(target.getAttribute('data-date')); break;
     case 'edit-session': (await getAdmin()).openSessionEditor(null, target.getAttribute('data-session')); break;
+    case 'session-date': (await getAdmin()).openSessionDateModal(target.getAttribute('data-session')); break;
     case 'del-session': openConfirm('刪除場次', '刪除後將自動退還已付款項，確定嗎？', async () => { const r = await api('adminDeleteSession', { sessionId: target.getAttribute('data-session') }); toast(`場次已刪除，退還儲值金 $${money(r.refundedTotal || 0)}。`, 'success'); await refreshAdmin(); }); break;
     case 'publish-week': openConfirm('公布本週菜單', '公布後學生即可開始訂餐，並會推播通知。', async () => { const r = await api('adminPublishWeek', { weekLabel: state.admin.scheduleWeek }); toast(`已公布 ${r.published} 個場次。`, 'success'); await refreshAdmin(); }); break;
     case 'week-cutoff': openWeekCutoffModal(); break;

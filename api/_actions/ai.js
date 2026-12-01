@@ -405,6 +405,12 @@ async function recognize(imageBase64, mimeType, prompt, normalizer, classId) {
   return { provider, result: normalizer(parsed || []) };
 }
 
+// 供每日菜單爬蟲/其他模組複用：把 PDF base64 送 AI 辨識成 [{date, items:[{name,price,dish}]}]
+export async function recognizeMonthlyMenuPdf(pdfBase64, month, classId) {
+  const { result } = await recognize(pdfBase64, 'application/pdf', monthlyPrompt(month), normalizeMonthly, classId);
+  return result;
+}
+
 export const actions = {
   async aiRecognizeMenu(data, ctx) {
     const { imageBase64, mimeType } = validateImage(data);

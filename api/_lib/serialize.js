@@ -41,6 +41,16 @@ export function selectedOptionsOf(order) {
   return (items[0].options || []).map((option) => ({ name: option.name, price: num(option.price) }));
 }
 
+// 完整訂單明細：每一列都包含品項、數量與其客製選項（供核銷條列式顯示，多品項不遺漏選項）
+export function orderLinesOf(order) {
+  return orderItems(order).map((item) => ({
+    name: item.itemName || '',
+    quantity: num(item.quantity),
+    unitPrice: num(item.unitPrice),
+    options: (item.options || []).map((option) => ({ name: option.name, price: num(option.price) })),
+  }));
+}
+
 export function outstandingOf(order) {
   if (order.payment_status === 'PaidWallet' || order.payment_status === 'PaidCash') return 0;
   return round2(num(order.total_price) - num(order.prior_paid));

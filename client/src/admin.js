@@ -268,6 +268,7 @@ function renderStoreFolder(store) {
         </button>
         <div class="flex gap-1.5">
           <button data-action="edit-store" data-store="${store.storeId}" class="rounded-lg bg-mist px-2.5 py-1.5 text-xs font-bold text-ledger">改名</button>
+          <button data-action="price-adjust" data-store="${store.storeId}" class="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-600">調價</button>
           <button data-action="del-store" data-store="${store.storeId}" class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-600">刪除</button>
         </div>
       </div>
@@ -369,9 +370,10 @@ async function renderAdminDailyMenu(content) {
               <p class="text-[11px] font-bold tracking-[.13em] text-stamp">DAILY MENU</p>
               <h2 class="font-serif text-xl font-black">每日菜單（內訂）</h2>
             </div>
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
               <input id="daily-month" type="month" value="${month}" class="w-36 rounded-xl border border-slate-200 px-2 py-2 text-sm outline-none focus:border-ledger" />
               <button data-action="clear-daily" class="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-600">一鍵刪除</button>
+              <button data-action="lunch-crawl" class="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white">🌐 網路爬蟲</button>
               <button data-action="monthly-menu" class="rounded-xl bg-stamp px-3 py-2 text-xs font-bold text-white">＋ 上傳菜單</button>
             </div>
           </div>
@@ -451,6 +453,7 @@ async function renderAdminSchedule(content) {
                       </div>
                       <div class="flex gap-1.5">
                         <button data-action="edit-session" data-session="${session.sessionId}" class="rounded-md bg-mist px-2 py-1 text-[11px] font-bold text-ledger">改時間</button>
+                        <button data-action="session-date" data-session="${session.sessionId}" class="rounded-md bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-600">改日期</button>
                         <button data-action="del-session" data-session="${session.sessionId}" class="rounded-md bg-red-50 px-2 py-1 text-[11px] font-bold text-red-600">刪除</button>
                       </div>
                     </div>`).join('')}</div>` : (!isHoliday ? '<p class="mt-2 text-xs text-slate-400">尚無場次</p>' : '')}
@@ -624,26 +627,29 @@ async function rfidToggleScan() {
   if (res) res.innerHTML = '<p class="rounded-xl bg-mist px-3 py-4 text-center text-sm text-slate-400">感應掃描已開啟，請學生將卡片靠近讀卡機…</p>';
   // 先建立基準（忽略舊事件），之後只處理「新」感應
   try { const r = await api('rfidPoll', { sinceId: 0 }); rfidLastId = Number(r.lastId) || 0; rfidDeviceOnline = Boolean(r.deviceOnline); } catch (_) {}
-  rfidLongPoll();
+  rfidPollLoop();
   const btn = document.querySelector('[data-action="rfid-toggle-scan"]');
   if (btn) btn.textContent = '■ 停止感應';
   renderRfidStatus();
   toast('感應掃描已開啟。', 'success');
 }
 
-async function rfidLongPoll() {
+// 短輪詢（取代長輪詢）：固定每 2 秒查一次，不佔用連線、不塞爆 Supabase。
+// 舊的 rfidLive 長輪詢會讓 Vercel 函式持續掛起 8 秒並高頻查詢，耗費大量時間與配額。
+const RFID_POLL_MS = 2000;
+async function rfidPollLoop() {
   if (!rfidMode) return;
   try {
-    const r = await api('rfidLive', { sinceId: rfidLastId, timeout: 8000 });
+    const r = await api('rfidPoll', { sinceId: rfidLastId });
     rfidDeviceOnline = Boolean(r && r.deviceOnline);
     rfidLastPollAt = Date.now();
     renderRfidStatus();
-    if (r && r.event) {
+    if (r && Array.isArray(r.events) && r.events.length) {
       rfidLastId = Number(r.lastId) || rfidLastId;
-      processRfidEvent(r.event);
+      for (const ev of r.events) processRfidEvent(ev);
     }
   } catch (_) { /* 連線中斷，稍後重試 */ }
-  if (rfidMode) rfidTimer = setTimeout(() => rfidLongPoll(), 120);
+  if (rfidMode) rfidTimer = setTimeout(() => rfidPollLoop(), RFID_POLL_MS);
 }
 
 function processRfidEvent(ev) {
@@ -671,7 +677,7 @@ async function rfidStartRegister() {
     if (status) status.innerHTML = `<span class="font-bold text-stamp">註冊中：請將新卡片靠近讀卡機（座號 ${escapeHtml(r.seatNo)} ${escapeHtml(r.name)}）…</span>`;
     // 先建立基準（忽略舊事件）
     try { const r0 = await api('rfidPoll', { sinceId: 0 }); rfidLastId = Number(r0.lastId) || 0; rfidDeviceOnline = Boolean(r0.deviceOnline); } catch (_) {}
-    rfidLongPoll();
+    rfidPollLoop();
     renderRfidStatus();
     toast('註冊模式已開啟，請感應卡片。', 'success');
   } catch (error) {
@@ -1494,6 +1500,25 @@ function renderVerifyResult(result) {
   render();
 }
 
+// 條列式顯示一筆訂單的品項與客製選項（所有選項完整呈現）
+function orderLinesHtml(order) {
+  const lines = Array.isArray(order.lines) && order.lines.length ? order.lines : [];
+  if (!lines.length) {
+    return `<p class="text-sm text-slate-500">${escapeHtml(order.itemName || '（無餐點）')}</p>`;
+  }
+  return `<ul class="mt-1 space-y-1.5">${lines.map((line) => `
+    <li class="flex items-start justify-between gap-2">
+      <div class="min-w-0">
+        <span class="text-sm font-bold text-ledger">${line.quantity > 1 ? `${line.quantity}×` : ''}${escapeHtml(line.name || '')}</span>
+        ${(line.options && line.options.length) ? `
+          <div class="mt-0.5 flex flex-wrap gap-1">
+            ${line.options.map((o) => `<span class="rounded-md bg-mist px-1.5 py-0.5 text-[11px] font-bold text-slate-600">${escapeHtml(o.name)}${Number(o.price) ? ` (+$${money(o.price)})` : ''}</span>`).join('')}
+          </div>` : ''}
+      </div>
+      ${line.unitPrice ? `<span class="shrink-0 text-xs tabular-nums text-slate-400">$${money(line.unitPrice)}</span>` : ''}
+    </li>`).join('')}</ul>`;
+}
+
 function verifyResultHtml(result) {
   const student = result.student;
   const head = (subtitle) => `
@@ -1506,35 +1531,51 @@ function verifyResultHtml(result) {
         </div>
       </div>`;
 
+  const pickupRow = (order) => `
+    <div class="rounded-xl border border-ledger/10 bg-white p-3">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-bold text-ledger">${escapeHtml(order.storeName)}</p>
+          ${orderLinesHtml(order)}
+          ${order.note ? `<p class="mt-1.5 break-words text-xs font-bold text-stamp">備註：${escapeHtml(order.note)}</p>` : ''}
+        </div>
+        <button data-action="confirm-pickup" data-order="${order.orderId}" data-user="${student.id}" class="shrink-0 rounded-lg ${order.pickupStatus === 'PickedUp' ? 'bg-slate-200 text-slate-400' : 'bg-stamp text-white'} px-3 py-2 text-xs font-bold">${order.pickupStatus === 'PickedUp' ? '已取餐' : '確定領取'}</button>
+      </div>
+    </div>`;
+
+  const payRow = (order) => `
+    <div class="rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-bold text-ledger">${escapeHtml(order.orderDate)} · ${escapeHtml(order.storeName)}</p>
+          ${orderLinesHtml(order)}
+          ${order.note ? `<p class="mt-1.5 break-words text-xs font-bold text-stamp">備註：${escapeHtml(order.note)}</p>` : ''}
+        </div>
+        <div class="flex shrink-0 flex-col items-end gap-1.5">
+          <span class="font-bold tabular-nums text-apricot">$${money(order.outstanding)}</span>
+          <button data-action="pay-order" data-order="${order.orderId}" data-user="${student.id}" class="rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-stamp ring-1 ring-stamp/20">繳費</button>
+        </div>
+      </div>
+    </div>`;
+
   // 取餐碼：只顯示今天點的餐 + 確定領取
   if (result.intent === 'pickup') {
-    const rows = result.todayOrders.length ? result.todayOrders.map((order) => `
-        <div class="mt-2 flex items-center justify-between rounded-xl bg-mist/60 px-3 py-2.5">
-          <div class="min-w-0"><p class="text-sm font-bold text-ledger">${escapeHtml(order.storeName)}</p><p class="break-words text-xs text-slate-500">${escapeHtml(order.itemName)}${order.selectedOptions.length ? '（' + escapeHtml(order.selectedOptions.map((o) => o.name).join('、')) + '）' : ''} · $${money(order.totalPrice)}</p>${order.note ? `<p class="mt-0.5 break-words text-xs font-bold text-stamp">備註：${escapeHtml(order.note)}</p>` : ''}</div>
-          <button data-action="confirm-pickup" data-order="${order.orderId}" data-user="${student.id}" class="ml-2 shrink-0 rounded-lg ${order.pickupStatus === 'PickedUp' ? 'bg-slate-200 text-slate-400' : 'bg-stamp text-white'} px-3 py-2 text-xs font-bold">${order.pickupStatus === 'PickedUp' ? '已取餐' : '確定領取'}</button>
-        </div>`).join('') : '<p class="mt-3 rounded-xl bg-mist/60 px-3 py-8 text-center text-sm text-slate-400">今天沒有訂單。</p>';
+    const rows = result.todayOrders.length ? result.todayOrders.map(pickupRow).join('') : '<p class="mt-3 rounded-xl bg-mist/60 px-3 py-8 text-center text-sm text-slate-400">今天沒有訂單。</p>';
     return `${head('取餐 · 餘額 ' + fmtMoney(result.walletBalance))}
-      <p class="mb-1 mt-4 text-sm font-bold">今日訂單（領取餐點）</p>
-      ${rows}
+      <p class="mb-2 mt-4 text-sm font-bold">今日訂單（領取餐點）</p>
+      <div class="space-y-2">${rows}</div>
     </div>`;
   }
 
   // 繳費碼：只顯示欠費多少 + 確認繳款
   if (result.intent === 'pay') {
-    const rows = result.unpaidOrders.length ? result.unpaidOrders.map((order) => `
-        <div class="mt-2 flex items-center justify-between rounded-xl bg-amber-50 px-3 py-2.5">
-          <div class="min-w-0"><p class="text-sm font-bold text-ledger">${escapeHtml(order.orderDate)} ${escapeHtml(order.storeName)}</p><p class="break-words text-xs text-slate-500">${escapeHtml(order.itemName)}${order.selectedOptions.length ? '（' + escapeHtml(order.selectedOptions.map((o) => o.name).join('、')) + '）' : ''}</p>${order.note ? `<p class="mt-0.5 break-words text-xs font-bold text-stamp">備註：${escapeHtml(order.note)}</p>` : ''}</div>
-          <div class="ml-2 flex shrink-0 items-center gap-2">
-            <span class="font-bold tabular-nums text-apricot">$${money(order.outstanding)}</span>
-            <button data-action="pay-order" data-order="${order.orderId}" data-user="${student.id}" class="rounded-lg bg-white px-2 py-1 text-[10px] font-bold text-stamp ring-1 ring-stamp/20">繳費</button>
-          </div>
-        </div>`).join('') : '';
+    const rows = result.unpaidOrders.length ? result.unpaidOrders.map(payRow).join('') : '';
     return `${head('繳費 · 餘額 ' + fmtMoney(result.walletBalance))}
       <div class="mt-4 flex items-center justify-between rounded-xl bg-red-50 px-4 py-3">
         <div><p class="text-xs text-red-400">欠費總額</p><p class="font-serif text-2xl font-black text-red-600">${fmtMoney(result.totalDebt)}</p></div>
         <span class="text-xs text-red-400">${result.unpaidOrders.length} 筆待繳</span>
       </div>
-      ${rows}
+      <div class="mt-3 space-y-2">${rows}</div>
       ${result.totalDebt > 0 ? `<button data-action="settle-all" data-user="${student.id}" class="mt-4 w-full rounded-xl bg-stamp py-3 text-sm font-bold text-white">確認繳款（$${money(result.totalDebt)}）</button>` : '<p class="mt-4 rounded-xl bg-emerald-50 px-4 py-3 text-center text-sm font-bold text-emerald-600">已全數繳清，無欠費。</p>'}
     </div>`;
   }
@@ -1543,23 +1584,12 @@ function verifyResultHtml(result) {
   return `${head('查詢 · 餘額 ' + fmtMoney(result.walletBalance) + ' · 未繳 ' + fmtMoney(result.totalDebt))}
     ${result.todayOrders.length ? `
       <p class="mb-2 mt-4 text-sm font-bold">今日訂單（取餐標記）</p>
-      ${result.todayOrders.map((order) => `
-        <div class="mb-2 flex items-center justify-between rounded-xl bg-mist/60 px-3 py-2.5">
-          <div class="min-w-0"><p class="text-sm font-bold text-ledger">${escapeHtml(order.storeName)}</p><p class="text-xs text-slate-500">${escapeHtml(order.itemName)}${order.selectedOptions.length ? '（' + escapeHtml(order.selectedOptions.map((o) => o.name).join('、')) + '）' : ''} · $${money(order.totalPrice)}</p>${order.note ? `<p class="mt-0.5 break-words text-xs font-bold text-stamp">備註：${escapeHtml(order.note)}</p>` : ''}</div>
-          <button data-action="confirm-pickup" data-order="${order.orderId}" data-user="${student.id}" class="rounded-lg ${order.pickupStatus === 'PickedUp' ? 'bg-slate-200 text-slate-400' : 'bg-stamp text-white'} px-3 py-2 text-xs font-bold">${order.pickupStatus === 'PickedUp' ? '已取餐' : '標記取餐'}</button>
-        </div>`).join('')}` : ''}
+      <div class="space-y-2">${result.todayOrders.map(pickupRow).join('')}</div>` : ''}
 
     ${result.unpaidOrders.length ? `
       <p class="mb-2 mt-4 text-sm font-bold">待結帳訂單</p>
-      ${result.unpaidOrders.map((order) => `
-        <div class="mb-2 flex items-center justify-between rounded-xl bg-amber-50 px-3 py-2.5">
-          <div class="min-w-0"><p class="text-sm font-bold text-ledger">${escapeHtml(order.orderDate)} ${escapeHtml(order.storeName)}</p><p class="break-words text-xs text-slate-500">${escapeHtml(order.itemName)}${order.selectedOptions.length ? '（' + escapeHtml(order.selectedOptions.map((o) => o.name).join('、')) + '）' : ''}</p>${order.note ? `<p class="mt-0.5 break-words text-xs font-bold text-stamp">備註：${escapeHtml(order.note)}</p>` : ''}</div>
-          <div class="ml-2 flex shrink-0 items-center gap-2">
-            <span class="font-bold tabular-nums text-apricot">$${money(order.outstanding)}</span>
-            <button data-action="pay-order" data-order="${order.orderId}" data-user="${student.id}" class="rounded-lg bg-white px-2 py-1 text-[10px] font-bold text-stamp ring-1 ring-stamp/20">繳費</button>
-          </div>
-        </div>`).join('')}
-      <button data-action="settle-all" data-user="${student.id}" class="w-full rounded-xl bg-stamp py-3 text-sm font-bold text-white">現金結清全部（$${money(result.totalDebt)}）</button>` : ''}
+      <div class="space-y-2">${result.unpaidOrders.map(payRow).join('')}</div>
+      <button data-action="settle-all" data-user="${student.id}" class="mt-3 w-full rounded-xl bg-stamp py-3 text-sm font-bold text-white">現金結清全部（$${money(result.totalDebt)}）</button>` : ''}
 
     <div class="mt-4 flex gap-2">
       <button data-action="topup" data-user="${student.id}" class="flex-1 rounded-xl bg-ledger py-3 text-sm font-bold text-white">儲值</button>
@@ -2087,6 +2117,166 @@ function promptChangePassword() {
   });
 }
 
+/* ============================ 批量調價 ============================ */
+function openPriceAdjustModal(storeId) {
+  const store = state.admin.catalog?.stores?.find((s) => s.storeId === storeId);
+  const name = store?.name || '';
+  modalRoot.innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-end justify-center bg-ledger/50">
+      <section class="sheet-enter w-full max-w-md rounded-t-[1.5rem] bg-white p-6">
+        <div class="flex items-center justify-between">
+          <div><p class="text-[11px] font-bold tracking-[.13em] text-stamp">BULK PRICE</p><h2 class="font-serif text-xl font-black">批量調價 · ${escapeHtml(name)}</h2></div>
+          <button data-close-sheet class="grid h-9 w-9 place-items-center rounded-full bg-mist text-xl">×</button>
+        </div>
+        <form id="price-form" class="mt-4 space-y-3">
+          <div>
+            <label class="mb-1 block text-xs font-bold text-slate-500">調整方式</label>
+            <select id="price-mode" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-ledger">
+              <option value="increase">漲價（每品項 ＋金額）</option>
+              <option value="percent">漲幅（百分比 %）</option>
+              <option value="set">統一設價（所有品項設為同價）</option>
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-bold text-slate-500">金額／百分比</label>
+            <input id="price-value" type="number" inputmode="decimal" step="any" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-ledger" placeholder="例如 5（漲價 5 元）或 10（漲 10%）" />
+          </div>
+          <label class="flex items-center gap-2 text-sm font-bold text-slate-600">
+            <input id="price-scope" type="checkbox" class="h-5 w-5 accent-ledger" />
+            <span>也套用到每日菜單（依日期）品項</span>
+          </label>
+          <button type="submit" class="w-full rounded-xl bg-ledger py-3 text-sm font-bold text-white">套用調價</button>
+        </form>
+      </section>
+    </div>`;
+  $('#price-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const mode = $('#price-mode').value;
+    const value = Number($('#price-value').value);
+    const scope = $('#price-scope').checked ? 'all' : 'regular';
+    if (!Number.isFinite(value)) return toast('請輸入正確金額或百分比。', 'error');
+    try {
+      await busy(async () => {
+        const r = await api('adminBatchAdjustPrice', { storeId, mode, value, scope });
+        closeModal();
+        toast(`已調整 ${r.updated} 個品項。`, 'success');
+        renderView();
+      });
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+/* ============================ 場次改日期 ============================ */
+function openSessionDateModal(sessionId) {
+  const session = (state.admin.schedule?.sessions || []).find((s) => s.sessionId === sessionId);
+  const current = session?.orderDate || todayString();
+  const label = session ? `${escapeHtml(session.storeName)} · ${escapeHtml(session.orderDate)}` : '';
+  modalRoot.innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-end justify-center bg-ledger/50">
+      <section class="sheet-enter w-full max-w-md rounded-t-[1.5rem] bg-white p-6">
+        <div class="flex items-center justify-between">
+          <h2 class="font-serif text-xl font-black">調整場次日期</h2>
+          <button data-close-sheet class="grid h-9 w-9 place-items-center rounded-full bg-mist text-xl">×</button>
+        </div>
+        <p class="mt-2 text-sm text-slate-500">${label}</p>
+        <form id="session-date-form" class="mt-4 space-y-3">
+          <div>
+            <label class="mb-1 block text-xs font-bold text-slate-500">新訂餐日期</label>
+            <input id="session-date" type="date" value="${current}" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-ledger" />
+          </div>
+          <button type="submit" class="w-full rounded-xl bg-ledger py-3 text-sm font-bold text-white">儲存日期</button>
+        </form>
+      </section>
+    </div>`;
+  $('#session-date-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const orderDate = $('#session-date').value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(orderDate)) return toast('請選擇日期。', 'error');
+    try {
+      await busy(async () => {
+        await api('adminUpdateSessionDate', { sessionId, orderDate });
+        closeModal();
+        toast('場次日期已更新。', 'success');
+        await refreshAdmin();
+      });
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+/* ============================ 每日菜單網路爬蟲 ============================ */
+async function openLunchCrawlModal() {
+  let vendors = [];
+  let month = '';
+  try {
+    const data = await api('lunchCrawlVendors');
+    vendors = data.vendors || [];
+    month = data.month || '';
+  } catch (error) {
+    modalRoot.innerHTML = `
+      <div class="fixed inset-0 z-50 flex items-end justify-center bg-ledger/50">
+        <section class="sheet-enter w-full max-w-md rounded-t-[1.5rem] bg-white p-6">
+          <div class="flex items-center justify-between">
+            <h2 class="font-serif text-xl font-black">網路爬蟲</h2>
+            <button data-close-sheet class="grid h-9 w-9 place-items-center rounded-full bg-mist text-xl">×</button>
+          </div>
+          <p class="mt-3 text-sm text-red-500">${escapeHtml(error.message)}</p>
+        </section>
+      </div>`;
+    return;
+  }
+  modalRoot.innerHTML = `
+    <div class="fixed inset-0 z-50 flex items-end justify-center bg-ledger/50">
+      <section class="sheet-enter w-full max-w-md rounded-t-[1.5rem] bg-white p-6">
+        <div class="flex items-center justify-between">
+          <div><p class="text-[11px] font-bold tracking-[.13em] text-stamp">WEB CRAWLER</p><h2 class="font-serif text-xl font-black">抓取每日菜單</h2></div>
+          <button data-close-sheet class="grid h-9 w-9 place-items-center rounded-full bg-mist text-xl">×</button>
+        </div>
+        <p class="mt-2 text-xs text-slate-400">從雄中合作社午餐菜單網站抓取指定廠商的每日菜單${month ? `（${escapeHtml(month)}）` : ''}。</p>
+        <form id="crawl-form" class="mt-4 space-y-3">
+          <div>
+            <label class="mb-1 block text-xs font-bold text-slate-500">廠商</label>
+            <select id="crawl-vendor" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-ledger">
+              ${vendors.map((v) => `<option value="${escapeHtml(v.vendor)}" ${v.vendor.replace(/\s+/g, '') === '正園' ? 'selected' : ''}>${escapeHtml(v.vendor)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="mb-1 block text-xs font-bold text-slate-500">預設價格（未辨識到價格時套用）</label>
+            <input id="crawl-price" type="number" inputmode="decimal" value="65" class="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-ledger" />
+          </div>
+          <button type="submit" class="w-full rounded-xl bg-stamp py-3 text-sm font-bold text-white">開始抓取</button>
+        </form>
+        <p id="crawl-status" class="mt-3 text-center text-xs text-slate-400"></p>
+      </section>
+    </div>`;
+  $('#crawl-form').addEventListener('submit', (event) => runLunchCrawl(event, month));
+}
+
+async function runLunchCrawl(event, month) {
+  event.preventDefault();
+  const vendor = $('#crawl-vendor').value;
+  const defaultPrice = Number($('#crawl-price').value) || 65;
+  const status = $('#crawl-status');
+  if (status) status.textContent = '抓取中，請稍候（需 AI 辨識，約 10~30 秒）…';
+  try {
+    const result = await api('lunchCrawlMenu', { vendor, defaultPrice, month });
+    if (!result.entries || !result.entries.length) {
+      if (status) status.textContent = '未抓到任何菜單資料。';
+      else toast('未抓到任何菜單資料。', 'error');
+      return;
+    }
+    state.monthlyStore = result.vendor || vendor;
+    state.monthlyEntries = result.entries;
+    showVendorPreview(result.vendor || vendor, result.entries);
+  } catch (error) {
+    if (status) status.textContent = error.message;
+    else toast(error.message, 'error');
+  }
+}
+
 export { renderAdminView };
 export { renderAdminTab };
 export { openScanner };
@@ -2096,7 +2286,10 @@ export { openTopupModal };
 export { openPayModal };
 export { openAdjustBalanceModal };
 export { openSessionEditor };
+export { openSessionDateModal };
 export { openItemEditor };
+export { openPriceAdjustModal };
+export { openLunchCrawlModal };
 export { openLeaveModal };
 export { openTreatSessionModal };
 export { openDebtModal };

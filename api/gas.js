@@ -15,6 +15,7 @@ import { actions as pushActions } from './_actions/push.js';
 import { actions as calendarActions } from './_actions/calendar.js';
 import { actions as featuresActions } from './_actions/features.js';
 import { actions as rfidActions } from './_actions/rfid.js';
+import { actions as crawlerActions } from './_actions/crawler.js';
 
 const HANDLERS = {
   ...authActions,
@@ -30,6 +31,7 @@ const HANDLERS = {
   ...calendarActions,
   ...featuresActions,
   ...rfidActions,
+  ...crawlerActions,
 };
 
 const PUBLIC = new Set(['getPublicConfig', 'login', 'rfidScan', 'rfidHeartbeat']);
@@ -45,6 +47,7 @@ const TEACHER_ALLOWED = new Set([
 const ADMIN = new Set([
   'adminSaveSession',
   'adminUpdateSessionCutoff',
+  'adminUpdateSessionDate',
   'adminSetWeekCutoff',
   'adminCloseSession',
   'adminDeleteSession',
@@ -59,6 +62,7 @@ const ADMIN = new Set([
   'adminDeleteMenuItem',
   'adminSetItemActive',
   'adminBatchSaveMenuItems',
+  'adminBatchAdjustPrice',
   'adminTopUp',
   'adminSettleCash',
   'adminPartialPay',
@@ -117,6 +121,8 @@ const ADMIN = new Set([
   'rfidUnregisterCard',
   'rfidPoll',
   'rfidLive',
+  'lunchCrawlVendors',
+  'lunchCrawlMenu',
 ]);
 
 export const config = { api: { bodyParser: false } };

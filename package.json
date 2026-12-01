@@ -1,6 +1,6 @@
 {
   "name": "class-meal-ordering",
-  "version": "3.5.3",
+  "version": "3.5.4.beta",
   "private": true,
   "type": "module",
   "scripts": {

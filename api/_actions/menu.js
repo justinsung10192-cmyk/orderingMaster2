@@ -31,7 +31,14 @@ export const actions = {
       name: store.name,
       isActive: Boolean(store.is_active),
       items: (itemsByStore.get(String(store.id)) || [])
-        .filter((item) => !item.menu_date || item.menu_date === '1970-01-01')
+        .slice()
+        .sort((a, b) => {
+          const aDated = a.menu_date && a.menu_date !== '1970-01-01';
+          const bDated = b.menu_date && b.menu_date !== '1970-01-01';
+          if (aDated !== bDated) return aDated ? 1 : -1; // 一般品項在前，每日菜單品項在後
+          if (aDated && bDated) return String(a.menu_date).localeCompare(String(b.menu_date));
+          return 0;
+        })
         .map((item) => ({
           itemId: sid(item.id),
           name: item.name,
@@ -114,6 +121,35 @@ export const actions = {
     if (!item) throw appError('NOT_FOUND', '品項不存在。');
     await updateRows('menu_items', { id: item.id }, { is_active: Boolean(data.isActive) });
     return { ok: true };
+  },
+
+  // 單一店家批量調價：加價、漲幅％、統一設價（可只處理一般品項或含每日菜單品項）
+  async adminBatchAdjustPrice(data, ctx) {
+    const store = await findOne('stores', { id: Number(data.storeId) }, ctx.classId);
+    if (!store) throw appError('NOT_FOUND', '店家不存在。');
+    const mode = String(data.mode || 'increase');
+    if (!['increase', 'percent', 'set'].includes(mode)) throw appError('INVALID_INPUT', '調價模式不正確。');
+    const value = num(data.value);
+    if (!Number.isFinite(value)) throw appError('INVALID_INPUT', '請輸入正確金額或百分比。');
+    if (mode === 'set' && (value < 0 || value > 100000)) throw appError('INVALID_INPUT', '統一價格不正確。');
+    if (mode === 'percent' && (value < -100 || value > 1000)) throw appError('INVALID_INPUT', '漲幅百分比不正確（-100 ~ 1000）。');
+
+    const scope = data.scope === 'all' ? 'all' : 'regular';
+    const items = await listMenuItemsForStore(ctx.classId, store.id);
+    const targets = items.filter((item) => scope === 'all' || !item.menu_date || item.menu_date === '1970-01-01');
+
+    let updated = 0;
+    for (const item of targets) {
+      const oldPrice = num(item.price);
+      let newPrice;
+      if (mode === 'increase') newPrice = oldPrice + value;
+      else if (mode === 'percent') newPrice = oldPrice * (1 + value / 100);
+      else newPrice = value;
+      newPrice = Math.max(0, Math.round(newPrice * 100) / 100);
+      await updateRows('menu_items', { id: item.id }, { price: newPrice });
+      updated += 1;
+    }
+    return { ok: true, updated };
   },
 
   // 供 AI OCR 預覽後一次寫入多個品項
