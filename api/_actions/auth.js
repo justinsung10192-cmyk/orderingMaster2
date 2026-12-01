@@ -89,6 +89,20 @@ export const actions = {
     return { ok: true };
   },
 
+  // 輕量：只回傳目前登入者的最新資料＋班級設定（後台動作後更新 header 用，不重抓整包 bootstrap）
+  async getMe(_data, ctx) {
+    const [classRow, announcement] = await Promise.all([
+      getClass(ctx.classId),
+      getAppSetting(ctx.classId, 'announcement', ''),
+    ]);
+    return {
+      user: publicUser(ctx.user),
+      isAdmin: ctx.user.role === 'Admin',
+      pureBalanceMode: Boolean(classRow.pure_balance_mode),
+      announcement,
+    };
+  },
+
   // 登入後一次性載入所有需要的資料
   async getBootstrap(_data, ctx) {
     const user = ctx.user;

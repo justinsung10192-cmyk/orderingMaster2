@@ -1204,11 +1204,24 @@ async function refreshBoot() {
   syncHeader();
 }
 
+// 輕量更新目前登入者（後台動作後只更新 header，不重抓整包 bootstrap；
+// 學生端資料在切換分頁時會由背景 refreshBoot 自動更新）。
+async function refreshUser() {
+  const me = await api('getMe');
+  state.user = me.user;
+  if (state.boot) {
+    state.boot.user = me.user;
+    state.boot.pureBalanceMode = me.pureBalanceMode;
+    state.boot.announcement = me.announcement;
+    state.boot.isAdmin = me.isAdmin;
+  }
+  syncHeader();
+}
+
 async function withAdminRefresh(fn) {
   await busy(async () => {
     await fn();
-    state.boot = await api('getBootstrap');
-    syncHeader();
+    await refreshUser();
     renderView();
   });
 }
@@ -1437,6 +1450,7 @@ async function handleAction(action, target) {
     case 'monthly-menu': (await getAdmin()).openMonthlyScan(); break;
     case 'lunch-crawl': await busy(async () => (await getAdmin()).openLunchCrawlModal()); break;
     case 'save-vendor-items': await (await getAdmin()).saveVendorItems(); break;
+    case 'daily-more': (await getAdmin()).loadMoreDaily(); break;
     case 'del-daily-item': openConfirm('刪除此品項', '將刪除此每日菜單品項，確定嗎？', async () => { await api('adminDeleteDailyMenuItem', { itemId: target.getAttribute('data-item') }); toast('已刪除。', 'success'); await refreshAdmin(); }); break;
     case 'clear-daily': { const month = state.admin.dailyMonth || todayString().slice(0, 7); openConfirm('一鍵刪除每日菜單', `將刪除 ${month} 月所有每日菜單（品項與對應場次），確定嗎？`, async () => { const r = await api('adminClearDailyMenus', { month }); toast(`已刪除 ${r.deletedItems} 個品項、${r.deletedSessions} 個場次${r.refundedOrders ? `、退款 ${r.refundedOrders} 筆訂單` : ''}。`, 'success'); await refreshAdmin(); }); break; }
     case 'del-monthly-entry': { const idx = Number(target.getAttribute('data-index')); if (Number.isInteger(idx)) state.monthlyEntries.splice(idx, 1); (await getAdmin()).renderMonthlyList(); break; }
@@ -1677,9 +1691,7 @@ async function handleAction(action, target) {
 }
 
 async function refreshAdmin() {
-  state.boot = await api('getBootstrap');
-  state.user = state.boot.user;
-  syncHeader();
+  await refreshUser();
   renderView();
 }
 

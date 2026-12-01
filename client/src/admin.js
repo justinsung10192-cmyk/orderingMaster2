@@ -365,48 +365,76 @@ async function renderAdminDailyMenu(content) {
     const month = state.admin.dailyMonth || todayString().slice(0, 7);
     const data = await api('adminGetDailyMenus', { month });
     state.admin.dailyMonth = month;
-    content.innerHTML = `
-      <div class="space-y-4">
-        <div class="rounded-2xl bg-white p-4 shadow-paper ring-1 ring-ledger/5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p class="text-[11px] font-bold tracking-[.13em] text-stamp">DAILY MENU</p>
-              <h2 class="font-serif text-xl font-black">每日菜單（內訂）</h2>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <input id="daily-month" type="month" value="${month}" class="w-36 rounded-xl border border-slate-200 px-2 py-2 text-sm outline-none focus:border-ledger" />
-              <button data-action="clear-daily" class="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-600">一鍵刪除</button>
-              <button data-action="lunch-crawl" class="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white">🌐 網路爬蟲</button>
-              <button data-action="monthly-menu" class="rounded-xl bg-stamp px-3 py-2 text-xs font-bold text-white">＋ 上傳菜單</button>
-            </div>
-          </div>
-          <p class="mt-1 text-xs text-slate-400">上傳各廠商的每月菜單，系統會自動排成每天場次並顯示在「排程」中。</p>
-        </div>
-        ${data.days.length ? data.days.map((day) => `
-          <div class="rounded-2xl bg-white p-4 shadow-paper ring-1 ring-ledger/5">
-            <div class="flex items-center gap-2">
-              <span class="rounded-lg bg-ledger px-2 py-1 text-xs font-bold text-white">${escapeHtml(monthDay(day.date))}</span>
-              <span class="text-xs text-slate-400">${escapeHtml(day.weekday)}</span>
-            </div>
-            <div class="mt-2 space-y-1.5">
-              ${day.items.length ? day.items.map((it) => `
-                <div class="flex items-start justify-between rounded-lg bg-mist/50 px-3 py-2">
-                  <div class="min-w-0">
-                    <p class="text-sm font-bold text-ledger">${escapeHtml(it.name)}${it.dish ? `<span class="text-xs text-slate-400">（${escapeHtml(it.dish)}）</span>` : ''}</p>
-                    <p class="mt-0.5 text-xs text-slate-500">$${money(it.price)}</p>
-                  </div>
-                  <button data-action="del-daily-item" data-item="${it.itemId}" class="ml-2 shrink-0 rounded-lg bg-red-50 px-2 py-1 text-[11px] font-bold text-red-600">刪除</button>
-                </div>`).join('') : '<p class="text-xs text-slate-400">當天無餐點。</p>'}
-            </div>
-          </div>`).join('') : '<p class="rounded-2xl bg-white/60 px-4 py-12 text-center text-sm text-slate-400">這個月尚無每日菜單，點「＋ 上傳菜單」開始匯入。</p>'}
-      </div>`;
-    $('#daily-month').addEventListener('change', (event) => {
-      state.admin.dailyMonth = event.target.value;
-      renderAdminTab();
-    });
+    state.admin.dailyDays = data.days || [];
+    state.admin.dailyVisible = 7;
+    paintDailyMenu(content, data);
   } catch (error) {
     content.innerHTML = `<p class="py-10 text-center text-sm text-red-500">${escapeHtml(error.message)}</p>`;
   }
+}
+
+function dailyDayCardHtml(day) {
+  return `
+    <div class="rounded-2xl bg-white p-4 shadow-paper ring-1 ring-ledger/5">
+      <div class="flex items-center gap-2">
+        <span class="rounded-lg bg-ledger px-2 py-1 text-xs font-bold text-white">${escapeHtml(monthDay(day.date))}</span>
+        <span class="text-xs text-slate-400">${escapeHtml(day.weekday)}</span>
+      </div>
+      <div class="mt-2 space-y-1.5">
+        ${day.items.length ? day.items.map((it) => `
+          <div class="flex items-start justify-between rounded-lg bg-mist/50 px-3 py-2">
+            <div class="min-w-0">
+              <p class="text-sm font-bold text-ledger">${escapeHtml(it.name)}${it.dish ? `<span class="text-xs text-slate-400">（${escapeHtml(it.dish)}）</span>` : ''}</p>
+              <p class="mt-0.5 text-xs text-slate-500">$${money(it.price)}</p>
+            </div>
+            <button data-action="del-daily-item" data-item="${it.itemId}" class="ml-2 shrink-0 rounded-lg bg-red-50 px-2 py-1 text-[11px] font-bold text-red-600">刪除</button>
+          </div>`).join('') : '<p class="text-xs text-slate-400">當天無餐點。</p>'}
+      </div>
+    </div>`;
+}
+
+function paintDailyMenu(content, data) {
+  const month = state.admin.dailyMonth || todayString().slice(0, 7);
+  const days = data.days || [];
+  const visible = Math.min(state.admin.dailyVisible || 7, days.length);
+  const shown = days.slice(0, visible);
+  const remaining = days.length - visible;
+
+  content.innerHTML = `
+    <div class="space-y-4">
+      <div class="rounded-2xl bg-white p-4 shadow-paper ring-1 ring-ledger/5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p class="text-[11px] font-bold tracking-[.13em] text-stamp">DAILY MENU</p>
+            <h2 class="font-serif text-xl font-black">每日菜單（內訂）</h2>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <input id="daily-month" type="month" value="${month}" class="w-36 rounded-xl border border-slate-200 px-2 py-2 text-sm outline-none focus:border-ledger" />
+            <button data-action="clear-daily" class="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-600">一鍵刪除</button>
+            <button data-action="lunch-crawl" class="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white">🌐 網路爬蟲</button>
+            <button data-action="monthly-menu" class="rounded-xl bg-stamp px-3 py-2 text-xs font-bold text-white">＋ 上傳菜單</button>
+          </div>
+        </div>
+        <p class="mt-1 text-xs text-slate-400">上傳各廠商的每月菜單，系統會自動排成每天場次並顯示在「排程」中。</p>
+      </div>
+      ${days.length ? `
+        ${shown.map(dailyDayCardHtml).join('')}
+        ${remaining > 0 ? `<button data-action="daily-more" class="w-full rounded-xl bg-mist py-3 text-xs font-bold text-ledger">載入更多（還有 ${remaining} 天）</button>` : ''}
+      ` : '<p class="rounded-2xl bg-white/60 px-4 py-12 text-center text-sm text-slate-400">這個月尚無每日菜單，點「＋ 上傳菜單」開始匯入。</p>'}
+    </div>`;
+
+  const monthEl = $('#daily-month');
+  if (monthEl) monthEl.addEventListener('change', (event) => {
+    state.admin.dailyMonth = event.target.value;
+    state.admin.dailyVisible = 7;
+    renderAdminTab();
+  });
+}
+
+function loadMoreDaily() {
+  state.admin.dailyVisible = (state.admin.dailyVisible || 7) + 7;
+  const content = $('#admin-content');
+  if (content) paintDailyMenu(content, { days: state.admin.dailyDays || [] });
 }
 
 /* ----- 排程 ----- */
@@ -2313,6 +2341,7 @@ export { saveItem };
 export { saveAiItems };
 export { renderAiList };
 export { renderMonthlyList };
+export { loadMoreDaily };
 export { rfidToggleScan };
 export { rfidStartRegister };
 export { rfidRemoveCard };
