@@ -1,6 +1,6 @@
 // 序列化層：把資料庫列轉成前端 JSON（所有 id 字串化）
 import { sid, num, round2, todayString } from './util.js';
-import { supabase, findOne, listRows, listRowsIn, listMenuItemsForStore, listMenuItemsForStores, listStoresForClass } from './db.js';
+import { supabase, findOne, listRowsIn, listMenuItemsForStoresAndDates } from './db.js';
 
 // 安全取出訂單品項（items 可能為陣列，也可能是舊資料的 JSON 字串）
 export function orderItems(order) {
@@ -39,6 +39,16 @@ export function selectedOptionsOf(order) {
   const items = orderItems(order);
   if (items.length !== 1) return [];
   return (items[0].options || []).map((option) => ({ name: option.name, price: num(option.price) }));
+}
+
+// 完整訂單明細：每一列都包含品項、數量與其客製選項（供核銷條列式顯示，多品項不遺漏選項）
+export function orderLinesOf(order) {
+  return orderItems(order).map((item) => ({
+    name: item.itemName || '',
+    quantity: num(item.quantity),
+    unitPrice: num(item.unitPrice),
+    options: (item.options || []).map((option) => ({ name: option.name, price: num(option.price) })),
+  }));
 }
 
 export function outstandingOf(order) {
@@ -122,10 +132,10 @@ export function computeOrderItems(menuItems, selections) {
 }
 
 export async function loadSessionWithMenu(session) {
-  // 並行：店家與菜單互不依賴
+  // 並行：店家與菜單互不依賴（只撈「一般＋該場次日期」品項，不撈整家店所有月份）
   const [store, rawMenuItems] = await Promise.all([
     findOne('stores', { id: session.store_id }, session.class_id),
-    listMenuItemsForStore(session.class_id, session.store_id, { includeInactive: false }),
+    listMenuItemsForStoresAndDates(session.class_id, [session.store_id], [session.order_date], { includeInactive: false }),
   ]);
   const menuItems = rawMenuItems
     .filter((item) => !item.menu_date || item.menu_date === '1970-01-01' || item.menu_date === session.order_date);
@@ -172,25 +182,33 @@ export function publicSession(session, storeName, menuItems, existingOrder, pure
 // 讀取使用者可見的場次（今天與未來；已截止但已有訂單者仍顯示以便查看）
 export async function loadOpenSessions(user, { pureBalanceMode = false } = {}) {
   const classId = user.class_id;
+  // 只選用得到的欄位 + 資料庫端排除已刪除，減少回傳量
   const { data: rawSessions, error } = await supabase
     .from('sessions')
-    .select('*')
+    .select('id, store_id, order_date, cutoff_time, week_label, is_open, is_treat, treat_cap, treat_used')
     .eq('class_id', classId)
+    .eq('is_deleted', false)
     .gte('order_date', todayString())
     .order('order_date', { ascending: true })
     .order('cutoff_time', { ascending: true });
   if (error) throw new Error('讀取場次失敗。');
-  const sessions = (rawSessions || []).filter((s) => !s.is_deleted);
+  const sessions = rawSessions || [];
 
-  // 批次載入訂單、店家、菜單（三者互不依賴，一次並行，避免 N+1 且減少往返）
+  // 批次載入訂單、店家、菜單（三者互不依賴，一次並行，避免 N+1 且減少往返）。
+  // 菜單只撈「一般品項＋這些場次日期」的品項，避免把整家店所有月份的每日菜單都撈回。
   const storeIds = [...new Set(sessions.map((session) => session.store_id))];
   const sessionIds = sessions.map((session) => session.id);
-  const [orders, stores, allMenuItems] = await Promise.all([
-    sessionIds.length ? listRowsIn('orders', 'session_id', sessionIds, { classId }) : [],
+  const orderDates = [...new Set(sessions.map((session) => session.order_date))];
+  // 訂單只撈「自己」的（而非該場次所有人再過濾），大幅降低每次 bootstrap 的資料量
+  const [ordersResult, stores, allMenuItems] = await Promise.all([
+    sessionIds.length
+      ? supabase.from('orders').select('*').in('session_id', sessionIds).eq('class_id', classId).eq('user_id', user.id)
+      : null,
     storeIds.length ? listRowsIn('stores', 'id', storeIds, { classId }) : [],
-    storeIds.length ? listMenuItemsForStores(classId, storeIds, { includeInactive: false }) : [],
+    storeIds.length ? listMenuItemsForStoresAndDates(classId, storeIds, orderDates, { includeInactive: false }) : [],
   ]);
-  const userOrders = orders.filter((order) => String(order.user_id) === String(user.id));
+  if (ordersResult && ordersResult.error) throw new Error('讀取訂單失敗。');
+  const userOrders = (ordersResult && ordersResult.data) || [];
   const orderBySession = new Map(userOrders.map((order) => [String(order.session_id), order]));
   const storeById = new Map(stores.map((store) => [String(store.id), store]));
   const menuByStore = new Map();

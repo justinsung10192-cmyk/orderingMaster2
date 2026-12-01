@@ -1,6 +1,6 @@
 // 動作：店家與菜單管理（資料夾式：店家 → 品項 → 客製選項）
 import { appError, sid, num, weekLabelOf, weekdayName } from '../_lib/util.js';
-import { findOne, listRows, listRowsIn, insertRow, updateRows, deleteRows, callRpc, listStoresForClass, listMenuItemsForStore, listMenuItemsForStores, supabase } from '../_lib/db.js';
+import { findOne, listRows, listRowsIn, insertRow, updateRows, deleteRows, callRpc, listStoresForClass, listMenuItemsForStore, listMenuItemsForStoresAndDates, supabase } from '../_lib/db.js';
 
 function normalizeOptions(options) {
   if (!Array.isArray(options)) return [];
@@ -16,37 +16,52 @@ function normalizeOptions(options) {
 }
 
 export const actions = {
-  // 完整菜單目錄（資料夾視圖用）
+  // 完整菜單目錄（資料夾視圖用）。
+  // 只回傳「一般品項」供編輯；每日菜單（日期）品項只回傳數量，避免整批大資料拖慢介面。
   async adminCatalog(_data, ctx) {
     const stores = await listStoresForClass(ctx.classId);
     const storeIds = stores.map((store) => store.id);
-    const allItems = storeIds.length ? await listMenuItemsForStores(ctx.classId, storeIds) : [];
+
+    const [regularItems, datedCounts] = await Promise.all([
+      storeIds.length ? listMenuItemsForStoresAndDates(ctx.classId, storeIds, []) : [],
+      Promise.all(storeIds.map(async (storeId) => {
+        const { count, error } = await supabase
+          .from('menu_items')
+          .select('id', { count: 'exact', head: true })
+          .eq('class_id', ctx.classId)
+          .eq('store_id', storeId)
+          .neq('menu_date', '1970-01-01');
+        return { storeId: String(storeId), count: (error ? 0 : count) || 0 };
+      })),
+    ]);
+
     const itemsByStore = new Map();
-    for (const item of allItems) {
+    for (const item of regularItems) {
       if (!itemsByStore.has(String(item.store_id))) itemsByStore.set(String(item.store_id), []);
       itemsByStore.get(String(item.store_id)).push(item);
     }
+    const datedByStore = new Map(datedCounts.map((d) => [d.storeId, d.count]));
+
     const result = stores.map((store) => ({
       storeId: sid(store.id),
       name: store.name,
       isActive: Boolean(store.is_active),
-      items: (itemsByStore.get(String(store.id)) || [])
-        .filter((item) => !item.menu_date || item.menu_date === '1970-01-01')
-        .map((item) => ({
-          itemId: sid(item.id),
-          name: item.name,
-          dish: item.dish || '',
-          vegetarian: Boolean(item.is_vegetarian),
-          price: num(item.price),
-          menuDate: item.menu_date || '',
-          options: (Array.isArray(item.options) ? item.options : []).map((option) => ({
-            name: option.name,
-            price: num(option.price),
-            required: Boolean(option.required),
-            group: String(option.group || ''),
-          })),
-          isActive: Boolean(item.is_active),
+      items: (itemsByStore.get(String(store.id)) || []).map((item) => ({
+        itemId: sid(item.id),
+        name: item.name,
+        dish: item.dish || '',
+        vegetarian: Boolean(item.is_vegetarian),
+        price: num(item.price),
+        menuDate: item.menu_date || '',
+        options: (Array.isArray(item.options) ? item.options : []).map((option) => ({
+          name: option.name,
+          price: num(option.price),
+          required: Boolean(option.required),
+          group: String(option.group || ''),
         })),
+        isActive: Boolean(item.is_active),
+      })),
+      datedCount: datedByStore.get(String(store.id)) || 0,
     }));
     return { stores: result };
   },
@@ -114,6 +129,35 @@ export const actions = {
     if (!item) throw appError('NOT_FOUND', '品項不存在。');
     await updateRows('menu_items', { id: item.id }, { is_active: Boolean(data.isActive) });
     return { ok: true };
+  },
+
+  // 單一店家批量調價：加價、漲幅％、統一設價（可只處理一般品項或含每日菜單品項）
+  async adminBatchAdjustPrice(data, ctx) {
+    const store = await findOne('stores', { id: Number(data.storeId) }, ctx.classId);
+    if (!store) throw appError('NOT_FOUND', '店家不存在。');
+    const mode = String(data.mode || 'increase');
+    if (!['increase', 'percent', 'set'].includes(mode)) throw appError('INVALID_INPUT', '調價模式不正確。');
+    const value = num(data.value);
+    if (!Number.isFinite(value)) throw appError('INVALID_INPUT', '請輸入正確金額或百分比。');
+    if (mode === 'set' && (value < 0 || value > 100000)) throw appError('INVALID_INPUT', '統一價格不正確。');
+    if (mode === 'percent' && (value < -100 || value > 1000)) throw appError('INVALID_INPUT', '漲幅百分比不正確（-100 ~ 1000）。');
+
+    const scope = data.scope === 'all' ? 'all' : 'regular';
+    const items = await listMenuItemsForStore(ctx.classId, store.id);
+    const targets = items.filter((item) => scope === 'all' || !item.menu_date || item.menu_date === '1970-01-01');
+
+    let updated = 0;
+    for (const item of targets) {
+      const oldPrice = num(item.price);
+      let newPrice;
+      if (mode === 'increase') newPrice = oldPrice + value;
+      else if (mode === 'percent') newPrice = oldPrice * (1 + value / 100);
+      else newPrice = value;
+      newPrice = Math.max(0, Math.round(newPrice * 100) / 100);
+      await updateRows('menu_items', { id: item.id }, { price: newPrice });
+      updated += 1;
+    }
+    return { ok: true, updated };
   },
 
   // 供 AI OCR 預覽後一次寫入多個品項
@@ -202,7 +246,7 @@ export const actions = {
     const nextMonth = mon === 12 ? `${year + 1}-01` : `${year}-${String(mon + 1).padStart(2, '0')}`;
     const { data: rangeItems, error } = await supabase
       .from('menu_items')
-      .select('*')
+      .select('id, store_id, name, dish, price, menu_date')
       .eq('class_id', ctx.classId)
       .gte('menu_date', `${month}-01`)
       .lt('menu_date', `${nextMonth}-01`);

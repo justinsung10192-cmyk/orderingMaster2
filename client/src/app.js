@@ -92,6 +92,22 @@ function toast(message, type = 'info') {
   setTimeout(() => el.remove(), 2600);
 }
 
+// 送出訂單成功：顯示一個精緻的打勾動畫（純 CSS、用完即移除，不影響效能）
+function showCheckmark() {
+  const overlay = document.createElement('div');
+  overlay.className = 'check-pop';
+  overlay.innerHTML = `
+    <div class="check-card">
+      <svg viewBox="0 0 52 52" aria-hidden="true">
+        <circle class="check-circle" cx="26" cy="26" r="24" fill="none" stroke="#0F6B5E" stroke-width="3"/>
+        <path class="check-mark" fill="none" stroke="#0F6B5E" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" d="M14 27l8 8 16-18"/>
+      </svg>
+    </div>`;
+  document.body.appendChild(overlay);
+  setTimeout(() => overlay.classList.add('hide'), 1000);
+  setTimeout(() => overlay.remove(), 1350);
+}
+
 let busyDepth = 0;
 
 async function busy(fn) {
@@ -301,22 +317,28 @@ async function onSetup(event) {
 }
 
 /* ============================ 主畫面（Shell） ============================ */
-function render() {
-  if (!state.user) return renderAuth();
-  if (state.user.mustChangePassword) return renderSetup();
-  if (state.user.role === 'Teacher' && ['order', 'vote', 'wallet', 'admin'].includes(state.view)) state.view = 'calendar';
-
-  const isTeacher = state.user.role === 'Teacher';
-  const navItems = [
+// 依角色回傳底部導覽分頁順序（點擊與滑動切換共用同一份順序）
+function getNavItems() {
+  const isTeacher = state.user?.role === 'Teacher';
+  return [
     ...(isTeacher ? [] : [
       { id: 'order', label: '訂餐', icon: ICONS.order },
       { id: 'vote', label: '投票', icon: ICONS.vote },
       { id: 'wallet', label: '個人', icon: ICONS.wallet },
     ]),
     { id: 'calendar', label: '行事曆', icon: ICONS.calendar },
-    ...(state.user.role === 'Admin' ? [{ id: 'admin', label: '管理', icon: ICONS.admin }] : []),
+    ...(state.user?.role === 'Admin' ? [{ id: 'admin', label: '管理', icon: ICONS.admin }] : []),
     { id: 'settings', label: '設定', icon: ICONS.settings },
   ];
+}
+
+function render() {
+  if (!state.user) return renderAuth();
+  if (state.user.mustChangePassword) return renderSetup();
+  if (state.user.role === 'Teacher' && ['order', 'vote', 'wallet', 'admin'].includes(state.view)) state.view = 'calendar';
+
+  const isTeacher = state.user.role === 'Teacher';
+  const navItems = getNavItems();
 
   const headerWallet = (state.user.role === 'Admin' || isTeacher) ? '' :
     `<span id="header-wallet" class="pr-1 text-xs font-bold tabular-nums text-stamp">${fmtMoney(state.user.walletBalance)}</span>`;
@@ -727,16 +749,19 @@ async function submitOrder() {
     }
   }
 
+  const isAdminOrder = Boolean(draft.adminFor);
+  const successMsg = isAdminOrder ? '補單已送出。' : '訂單已送出。';
   try {
     await busy(async () => {
-      const action = draft.adminFor ? 'adminEditOrder' : (draft.session.existingOrder ? 'updateOrder' : 'placeOrder');
+      const action = isAdminOrder ? 'adminEditOrder' : (draft.session.existingOrder ? 'updateOrder' : 'placeOrder');
       const payload = { sessionId: draft.session.sessionId, selections, note: draft.note, useWallet: draft.useWallet };
-      if (draft.adminFor) payload.seatNo = draft.adminFor.seatNo;
+      if (isAdminOrder) payload.seatNo = draft.adminFor.seatNo;
       await api(action, payload);
-      if (draft.adminFor) await refreshAdmin(); else await refreshBoot();
+      if (isAdminOrder) await refreshAdmin(); else await refreshBoot();
       closeModal();
-      toast(draft.adminFor ? '補單已送出。' : '訂單已送出。', 'success');
     });
+    showCheckmark();
+    toast(successMsg, 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -1204,17 +1229,76 @@ async function refreshBoot() {
   syncHeader();
 }
 
+// 輕量更新目前登入者（後台動作後只更新 header，不重抓整包 bootstrap；
+// 學生端資料在切換分頁時會由背景 refreshBoot 自動更新）。
+async function refreshUser() {
+  const me = await api('getMe');
+  state.user = me.user;
+  if (state.boot) {
+    state.boot.user = me.user;
+    state.boot.pureBalanceMode = me.pureBalanceMode;
+    state.boot.announcement = me.announcement;
+    state.boot.isAdmin = me.isAdmin;
+  }
+  syncHeader();
+}
+
 async function withAdminRefresh(fn) {
   await busy(async () => {
     await fn();
-    state.boot = await api('getBootstrap');
-    syncHeader();
+    await refreshUser();
     renderView();
   });
 }
 
+// 切換底部導覽分頁（點擊與手勢滑動共用）；背景更新 bootstrap 不阻塞畫面
+async function navigate(viewId) {
+  if (!state.user) return;
+  state.view = viewId;
+  if (viewId === 'admin') state.adminTab = 'dashboard';
+  render();
+  renderView();
+  const bootSig = JSON.stringify(state.boot);
+  refreshBoot()
+    .then(() => {
+      if (state.view !== viewId || !state.user) return;
+      if (state.view === 'admin' || state.view === 'settings') return;
+      if (JSON.stringify(state.boot) !== bootSig) renderView();
+    })
+    .catch(() => {});
+}
+
 /* ============================ 事件委派 ============================ */
 document.addEventListener('click', onClick);
+
+// 手勢：在主內容左右滑動切換分頁（避開彈窗、橫向捲動區與表單控制項）
+let swipeStartX = 0;
+let swipeStartY = 0;
+let swipeStartEl = null;
+document.addEventListener('touchstart', (event) => {
+  const touch = event.touches && event.touches[0];
+  if (!touch) return;
+  swipeStartX = touch.clientX;
+  swipeStartY = touch.clientY;
+  swipeStartEl = event.target;
+}, { passive: true });
+document.addEventListener('touchend', (event) => {
+  const touch = event.changedTouches && event.changedTouches[0];
+  if (!touch) return;
+  const dx = touch.clientX - swipeStartX;
+  const dy = touch.clientY - swipeStartY;
+  if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+  if (!state.user || state.user.mustChangePassword) return;
+  if (modalRoot && modalRoot.children.length) return;
+  const el = swipeStartEl;
+  if (el && el.closest && el.closest('.scroll-hide, input, textarea, select, [data-admin-tab]')) return;
+  const items = getNavItems();
+  const idx = items.findIndex((item) => item.id === state.view);
+  if (idx < 0) return;
+  const next = dx < 0 ? items[Math.min(items.length - 1, idx + 1)] : items[Math.max(0, idx - 1)];
+  if (!next || next.id === state.view) return;
+  navigate(next.id);
+}, { passive: true });
 
 async function onClick(event) {
   const target = event.target.closest('[data-action], [data-nav], [data-admin-tab], [data-toggle-week], [data-toggle-date], [data-toggle-store], [data-toggle-options], [data-open-session], [data-close-sheet], [data-qty], [data-option], [data-vote], [data-schedule-week], [data-store], [data-item], [data-user], [data-date], [data-session], [data-order], [data-disabled]');
@@ -1234,21 +1318,7 @@ async function onClick(event) {
   const scheduleWeek = target.getAttribute('data-schedule-week');
 
   if (nav) {
-    if (nav === 'settings' && !state.user) return;
-    state.view = nav;
-    if (nav === 'admin') state.adminTab = 'dashboard';
-    render();
-    renderView();
-    // 背景更新 bootstrap（不阻塞畫面；資料有變才重繪，避免重複載入）
-    const bootSig = JSON.stringify(state.boot);
-    refreshBoot()
-      .then(() => {
-        if (state.view !== nav || !state.user) return;
-        // 管理/設定分頁有自己的資料來源，不因 bootstrap 重繪（避免子分頁被重置）
-        if (state.view === 'admin' || state.view === 'settings') return;
-        if (JSON.stringify(state.boot) !== bootSig) renderView();
-      })
-      .catch(() => {});
+    await navigate(nav);
     return;
   }
   if (adminTab) {
@@ -1429,12 +1499,15 @@ async function handleAction(action, target) {
       break;
     }
     case 'del-store': openConfirm('刪除店家', '刪除後該店家的菜單會隱藏，但既有場次與訂單紀錄仍會保留。確定嗎？', async () => { await api('adminDeleteStore', { storeId: target.getAttribute('data-store') }); toast('店家已刪除。', 'success'); render(); }); break;
+    case 'price-adjust': (await getAdmin()).openPriceAdjustModal(target.getAttribute('data-store')); break;
     case 'add-item': (await getAdmin()).openItemEditor(target.getAttribute('data-store')); break;
     case 'edit-item': (await getAdmin()).openItemEditor(null, target.getAttribute('data-item')); break;
     case 'del-item': openConfirm('刪除品項', '確定要刪除這個品項嗎？', async () => { await api('adminDeleteMenuItem', { itemId: target.getAttribute('data-item') }); render(); }); break;
     case 'ai-scan': (await getAdmin()).openAiScan(target.getAttribute('data-store')); break;
     case 'monthly-menu': (await getAdmin()).openMonthlyScan(); break;
+    case 'lunch-crawl': await busy(async () => (await getAdmin()).openLunchCrawlModal()); break;
     case 'save-vendor-items': await (await getAdmin()).saveVendorItems(); break;
+    case 'daily-more': (await getAdmin()).loadMoreDaily(); break;
     case 'del-daily-item': openConfirm('刪除此品項', '將刪除此每日菜單品項，確定嗎？', async () => { await api('adminDeleteDailyMenuItem', { itemId: target.getAttribute('data-item') }); toast('已刪除。', 'success'); await refreshAdmin(); }); break;
     case 'clear-daily': { const month = state.admin.dailyMonth || todayString().slice(0, 7); openConfirm('一鍵刪除每日菜單', `將刪除 ${month} 月所有每日菜單（品項與對應場次），確定嗎？`, async () => { const r = await api('adminClearDailyMenus', { month }); toast(`已刪除 ${r.deletedItems} 個品項、${r.deletedSessions} 個場次${r.refundedOrders ? `、退款 ${r.refundedOrders} 筆訂單` : ''}。`, 'success'); await refreshAdmin(); }); break; }
     case 'del-monthly-entry': { const idx = Number(target.getAttribute('data-index')); if (Number.isInteger(idx)) state.monthlyEntries.splice(idx, 1); (await getAdmin()).renderMonthlyList(); break; }
@@ -1471,6 +1544,7 @@ async function handleAction(action, target) {
     }
     case 'add-session': (await getAdmin()).openSessionEditor(target.getAttribute('data-date')); break;
     case 'edit-session': (await getAdmin()).openSessionEditor(null, target.getAttribute('data-session')); break;
+    case 'session-date': (await getAdmin()).openSessionDateModal(target.getAttribute('data-session')); break;
     case 'del-session': openConfirm('刪除場次', '刪除後將自動退還已付款項，確定嗎？', async () => { const r = await api('adminDeleteSession', { sessionId: target.getAttribute('data-session') }); toast(`場次已刪除，退還儲值金 $${money(r.refundedTotal || 0)}。`, 'success'); await refreshAdmin(); }); break;
     case 'publish-week': openConfirm('公布本週菜單', '公布後學生即可開始訂餐，並會推播通知。', async () => { const r = await api('adminPublishWeek', { weekLabel: state.admin.scheduleWeek }); toast(`已公布 ${r.published} 個場次。`, 'success'); await refreshAdmin(); }); break;
     case 'week-cutoff': openWeekCutoffModal(); break;
@@ -1674,9 +1748,7 @@ async function handleAction(action, target) {
 }
 
 async function refreshAdmin() {
-  state.boot = await api('getBootstrap');
-  state.user = state.boot.user;
-  syncHeader();
+  await refreshUser();
   renderView();
 }
 

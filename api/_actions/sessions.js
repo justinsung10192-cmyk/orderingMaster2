@@ -83,6 +83,28 @@ export const actions = {
     return { ok: true };
   },
 
+  // 調整場次日期：搬移 order_date 並同步 week_label 與截止時間（保留原時分）
+  async adminUpdateSessionDate(data, ctx) {
+    const session = await findOne('sessions', { id: Number(data.sessionId) }, ctx.classId);
+    if (!session) throw appError('NOT_FOUND', '場次不存在。');
+    const newDate = String(data.orderDate || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate)) throw appError('INVALID_INPUT', '請選擇訂餐日期。');
+
+    // 以台灣時間取出原本截止的時:分，套到新日期上
+    const prev = new Date(new Date(session.cutoff_time).getTime() + 8 * 60 * 60 * 1000);
+    const hh = String(prev.getUTCHours()).padStart(2, '0');
+    const mm = String(prev.getUTCMinutes()).padStart(2, '0');
+    const newCutoff = new Date(`${newDate}T${hh}:${mm}:00+08:00`);
+
+    await updateRows('sessions', { id: session.id }, {
+      order_date: newDate,
+      week_label: weekLabelOf(`${newDate}T00:00:00`),
+      cutoff_time: newCutoff.toISOString(),
+      cutoff_reminder_sent: false,
+    });
+    return { ok: true, orderDate: newDate };
+  },
+
   async adminCloseSession(data, ctx) {
     const session = await findOne('sessions', { id: Number(data.sessionId) }, ctx.classId);
     if (!session) throw appError('NOT_FOUND', '場次不存在。');

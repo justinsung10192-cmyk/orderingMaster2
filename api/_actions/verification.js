@@ -1,7 +1,7 @@
 // 動作：產生臨時 QR + 4 位 PIN、管理者掃碼/輸入 PIN 核銷、取餐標記
 import { appError, sid, num, round2, randomDigits, sha256Hex, todayString } from '../_lib/util.js';
 import { findOne, listRows, listRowsIn, insertRow, updateRows } from '../_lib/db.js';
-import { outstandingOf, itemNameOf, selectedOptionsOf } from '../_lib/serialize.js';
+import { outstandingOf, itemNameOf, selectedOptionsOf, orderLinesOf } from '../_lib/serialize.js';
 import { sendPushToUser } from '../_lib/push.js';
 
 const VERIFY_MINUTES = 5;
@@ -9,11 +9,15 @@ const VERIFY_MINUTES = 5;
 export async function resolveContext(classId, userId) {
   const [student, allOrdersRaw, allStores] = await Promise.all([
     findOne('users', { id: Number(userId) }, classId),
-    listRows('orders', { classId, filters: { user_id: Number(userId) } }),
+    listRows('orders', {
+      classId,
+      filters: { user_id: Number(userId), is_deleted: false },
+      columns: 'id, session_id, items, note, total_price, prior_paid, payment_status, pickup_status',
+    }),
     listRows('stores', { classId }),
   ]);
   if (!student) throw appError('NOT_FOUND', '找不到學生帳號。');
-  const allOrders = allOrdersRaw.filter((order) => !order.is_deleted);
+  const allOrders = allOrdersRaw;
   const sessionIds = [...new Set(allOrders.map((order) => order.session_id))];
   const sessions = sessionIds.length ? await listRowsIn('sessions', 'id', sessionIds, { classId }) : [];
   const sessionById = new Map(sessions.map((session) => [String(session.id), session]));
@@ -36,6 +40,7 @@ export async function resolveContext(classId, userId) {
       storeName: store?.name || '未指定店家',
       itemName: itemNameOf(order),
       selectedOptions: selectedOptionsOf(order),
+      lines: orderLinesOf(order),
       note: order.note || '',
       totalPrice: num(order.total_price),
       paymentStatus: order.payment_status,
