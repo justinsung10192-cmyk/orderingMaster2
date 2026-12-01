@@ -246,7 +246,7 @@ export const actions = {
     const nextMonth = mon === 12 ? `${year + 1}-01` : `${year}-${String(mon + 1).padStart(2, '0')}`;
     const { data: rangeItems, error } = await supabase
       .from('menu_items')
-      .select('*')
+      .select('id, store_id, name, dish, price, menu_date')
       .eq('class_id', ctx.classId)
       .gte('menu_date', `${month}-01`)
       .lt('menu_date', `${nextMonth}-01`);

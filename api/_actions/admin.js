@@ -56,15 +56,23 @@ async function computeDuty(classId, date) {
 }
 
 async function loadDaySummary(classId, date) {
-  const sessions = (await listRows('sessions', { classId, filters: { order_date: date }, order: 'cutoff_time' }))
-    .filter((session) => !session.is_deleted);
-  const stores = await listStoresForClass(classId);
+  // 店家與場次互不依賴，並行查詢；場次於資料庫端排除已刪除
+  const [sessions, stores] = await Promise.all([
+    listRows('sessions', { classId, filters: { order_date: date, is_deleted: false }, order: 'cutoff_time' }),
+    listStoresForClass(classId),
+  ]);
   const storeById = new Map(stores.map((store) => [String(store.id), store]));
 
   let orders = [];
   if (sessions.length) {
-    const allOrders = await listRowsIn('orders', 'session_id', sessions.map((session) => session.id), { classId });
-    orders = allOrders.filter((order) => !order.is_deleted);
+    const { data: orderRows, error } = await supabase
+      .from('orders')
+      .select('*')
+      .in('session_id', sessions.map((session) => session.id))
+      .eq('class_id', classId)
+      .eq('is_deleted', false);
+    if (error) throw appError('DB_ERROR', error.message);
+    orders = orderRows || [];
   }
   const userIds = [...new Set(orders.map((order) => order.user_id).filter((id) => id != null))];
   const users = userIds.length ? await listRowsIn('users', 'id', userIds, { classId }) : [];

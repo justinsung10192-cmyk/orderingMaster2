@@ -10,6 +10,11 @@
 create index if not exists idx_menu_items_class_store_date
   on public.menu_items (class_id, store_id, menu_date);
 
+-- 1b) 每日菜單依月份查詢：adminGetDailyMenus 以 class_id + menu_date 範圍查詢
+--     （v2 的 (class_id, store_id, menu_date) 因 store_id 夾在中間，無法服務此範圍查詢）
+create index if not exists idx_menu_items_class_date
+  on public.menu_items (class_id, menu_date);
+
 -- 2) 核銷／啟動查「個人未刪除訂單」：resolveContext、loadOpenSessions 以 class_id + user_id + is_deleted 查詢
 create index if not exists idx_orders_class_user_deleted
   on public.orders (class_id, user_id, is_deleted);
