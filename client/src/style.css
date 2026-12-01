@@ -48,3 +48,29 @@ body.is-busy::before { content: ''; position: fixed; left: 50%; top: 50%; width:
 /* 載入進度條：不確定進度時的流光動畫（不影響真實寬度） */
 #boot-shimmer { background: linear-gradient(90deg, transparent, rgba(246,160,77,.4), transparent); transform: translateX(-100%); animation: boot-shimmer 1.1s ease-in-out infinite; }
 @keyframes boot-shimmer { 100% { transform: translateX(100%); } }
+
+/* ---- 送出訂單成功動畫（純 CSS，不阻擋操作、用完即移除） ---- */
+.check-pop {
+  position: fixed; inset: 0; display: grid; place-items: center;
+  z-index: 10000; pointer-events: none;
+}
+.check-pop .check-card {
+  display: grid; place-items: center;
+  width: 116px; height: 116px; border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 24px 64px rgba(15,107,94,.28), 0 8px 24px rgba(23,59,98,.12);
+  animation: check-pop-in .42s cubic-bezier(.175,.885,.32,1.275) both;
+}
+.check-pop svg { width: 62px; height: 62px; }
+.check-pop .check-circle {
+  stroke-dasharray: 166; stroke-dashoffset: 166;
+  animation: check-draw .5s .08s ease-out forwards;
+}
+.check-pop .check-mark {
+  stroke-dasharray: 48; stroke-dashoffset: 48;
+  animation: check-draw .32s .4s ease-out forwards;
+}
+.check-pop.hide { animation: check-fade-out .3s ease-in forwards; }
+@keyframes check-pop-in { from { opacity: 0; transform: scale(.55); } to { opacity: 1; transform: scale(1); } }
+@keyframes check-draw { to { stroke-dashoffset: 0; } }
+@keyframes check-fade-out { to { opacity: 0; transform: scale(1.06); } }
