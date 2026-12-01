@@ -159,10 +159,10 @@ export const actions = {
   async adminGetDashboard(data, ctx) {
     const date = String(data.date || todayString());
     const summary = await loadDaySummary(ctx.classId, date);
-    // 效能優化：只載入「未結清」訂單（避免全表掃描已結清歷史）
+    // 效能優化：只載入「未結清」訂單（避免全表掃描已結清歷史）＋只選需要的欄位
     const { data: unpaidRows, error } = await supabase
       .from('orders')
-      .select('*')
+      .select('user_id, total_price, prior_paid, payment_status')
       .eq('class_id', ctx.classId)
       .eq('is_deleted', false)
       .in('payment_status', ['UnpaidCash', 'PartiallyPaid']);
@@ -349,10 +349,10 @@ export const actions = {
 
   // ---- 催繳 ----
   async adminGetOverdueList(_data, ctx) {
-    // 只查未結清訂單（與儀表板「未繳總整理」一致且更快速）
+    // 只查未結清訂單（與儀表板「未繳總整理」一致且更快速）＋只選需要的欄位
     const { data: unpaidRows, error } = await supabase
       .from('orders')
-      .select('*')
+      .select('user_id, total_price, prior_paid, payment_status')
       .eq('class_id', ctx.classId)
       .eq('is_deleted', false)
       .in('payment_status', ['UnpaidCash', 'PartiallyPaid']);

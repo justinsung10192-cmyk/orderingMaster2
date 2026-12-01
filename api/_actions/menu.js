@@ -1,6 +1,6 @@
 // 動作：店家與菜單管理（資料夾式：店家 → 品項 → 客製選項）
 import { appError, sid, num, weekLabelOf, weekdayName } from '../_lib/util.js';
-import { findOne, listRows, listRowsIn, insertRow, updateRows, deleteRows, callRpc, listStoresForClass, listMenuItemsForStore, listMenuItemsForStores, supabase } from '../_lib/db.js';
+import { findOne, listRows, listRowsIn, insertRow, updateRows, deleteRows, callRpc, listStoresForClass, listMenuItemsForStore, listMenuItemsForStoresAndDates, supabase } from '../_lib/db.js';
 
 function normalizeOptions(options) {
   if (!Array.isArray(options)) return [];
@@ -16,44 +16,52 @@ function normalizeOptions(options) {
 }
 
 export const actions = {
-  // 完整菜單目錄（資料夾視圖用）
+  // 完整菜單目錄（資料夾視圖用）。
+  // 只回傳「一般品項」供編輯；每日菜單（日期）品項只回傳數量，避免整批大資料拖慢介面。
   async adminCatalog(_data, ctx) {
     const stores = await listStoresForClass(ctx.classId);
     const storeIds = stores.map((store) => store.id);
-    const allItems = storeIds.length ? await listMenuItemsForStores(ctx.classId, storeIds) : [];
+
+    const [regularItems, datedCounts] = await Promise.all([
+      storeIds.length ? listMenuItemsForStoresAndDates(ctx.classId, storeIds, []) : [],
+      Promise.all(storeIds.map(async (storeId) => {
+        const { count, error } = await supabase
+          .from('menu_items')
+          .select('id', { count: 'exact', head: true })
+          .eq('class_id', ctx.classId)
+          .eq('store_id', storeId)
+          .neq('menu_date', '1970-01-01');
+        return { storeId: String(storeId), count: (error ? 0 : count) || 0 };
+      })),
+    ]);
+
     const itemsByStore = new Map();
-    for (const item of allItems) {
+    for (const item of regularItems) {
       if (!itemsByStore.has(String(item.store_id))) itemsByStore.set(String(item.store_id), []);
       itemsByStore.get(String(item.store_id)).push(item);
     }
+    const datedByStore = new Map(datedCounts.map((d) => [d.storeId, d.count]));
+
     const result = stores.map((store) => ({
       storeId: sid(store.id),
       name: store.name,
       isActive: Boolean(store.is_active),
-      items: (itemsByStore.get(String(store.id)) || [])
-        .slice()
-        .sort((a, b) => {
-          const aDated = a.menu_date && a.menu_date !== '1970-01-01';
-          const bDated = b.menu_date && b.menu_date !== '1970-01-01';
-          if (aDated !== bDated) return aDated ? 1 : -1; // 一般品項在前，每日菜單品項在後
-          if (aDated && bDated) return String(a.menu_date).localeCompare(String(b.menu_date));
-          return 0;
-        })
-        .map((item) => ({
-          itemId: sid(item.id),
-          name: item.name,
-          dish: item.dish || '',
-          vegetarian: Boolean(item.is_vegetarian),
-          price: num(item.price),
-          menuDate: item.menu_date || '',
-          options: (Array.isArray(item.options) ? item.options : []).map((option) => ({
-            name: option.name,
-            price: num(option.price),
-            required: Boolean(option.required),
-            group: String(option.group || ''),
-          })),
-          isActive: Boolean(item.is_active),
+      items: (itemsByStore.get(String(store.id)) || []).map((item) => ({
+        itemId: sid(item.id),
+        name: item.name,
+        dish: item.dish || '',
+        vegetarian: Boolean(item.is_vegetarian),
+        price: num(item.price),
+        menuDate: item.menu_date || '',
+        options: (Array.isArray(item.options) ? item.options : []).map((option) => ({
+          name: option.name,
+          price: num(option.price),
+          required: Boolean(option.required),
+          group: String(option.group || ''),
         })),
+        isActive: Boolean(item.is_active),
+      })),
+      datedCount: datedByStore.get(String(store.id)) || 0,
     }));
     return { stores: result };
   },

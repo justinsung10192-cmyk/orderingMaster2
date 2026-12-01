@@ -258,13 +258,15 @@ async function renderAdminMenu(content) {
 
 function renderStoreFolder(store) {
   const isExpanded = state.expandedStores.has(store.storeId);
+  const datedCount = Number(store.datedCount) || 0;
+  const totalCount = store.items.length + datedCount;
   return `
     <section class="overflow-hidden rounded-2xl bg-white shadow-paper ring-1 ring-ledger/5">
       <div class="flex items-center justify-between px-4 py-3.5">
         <button data-toggle-store="${store.storeId}" class="flex flex-1 items-center gap-2 text-left">
           <span class="text-ledger/60">${isExpanded ? '▾' : '▸'}</span>
           <span class="font-bold text-ledger">${escapeHtml(store.name)}</span>
-          <span class="text-xs text-slate-400">${store.items.length} 品項</span>
+          <span class="text-xs text-slate-400">${totalCount} 品項${datedCount ? `（含 ${datedCount} 每日）` : ''}</span>
         </button>
         <div class="flex gap-1.5">
           <button data-action="edit-store" data-store="${store.storeId}" class="rounded-lg bg-mist px-2.5 py-1.5 text-xs font-bold text-ledger">改名</button>
@@ -285,6 +287,7 @@ function renderStoreFolder(store) {
                 <button data-action="del-item" data-item="${item.itemId}" class="rounded-lg bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-600">刪除</button>
               </div>
             </div>`).join('')}
+          ${datedCount ? `<p class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-600">另有 ${datedCount} 個每日菜單品項，請到「每日菜單」分頁管理。</p>` : ''}
           <div class="mt-2 flex gap-2">
             <button data-action="add-item" data-store="${store.storeId}" class="flex-1 rounded-xl bg-mist py-2.5 text-xs font-bold text-ledger">＋ 手動新增品項</button>
             <button data-action="ai-scan" data-store="${store.storeId}" class="flex-1 rounded-xl bg-stamp py-2.5 text-xs font-bold text-white">📷 AI 辨識菜單</button>

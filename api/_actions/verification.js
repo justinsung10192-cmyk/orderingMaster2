@@ -9,11 +9,15 @@ const VERIFY_MINUTES = 5;
 export async function resolveContext(classId, userId) {
   const [student, allOrdersRaw, allStores] = await Promise.all([
     findOne('users', { id: Number(userId) }, classId),
-    listRows('orders', { classId, filters: { user_id: Number(userId) } }),
+    listRows('orders', {
+      classId,
+      filters: { user_id: Number(userId), is_deleted: false },
+      columns: 'id, session_id, items, note, total_price, prior_paid, payment_status, pickup_status',
+    }),
     listRows('stores', { classId }),
   ]);
   if (!student) throw appError('NOT_FOUND', '找不到學生帳號。');
-  const allOrders = allOrdersRaw.filter((order) => !order.is_deleted);
+  const allOrders = allOrdersRaw;
   const sessionIds = [...new Set(allOrders.map((order) => order.session_id))];
   const sessions = sessionIds.length ? await listRowsIn('sessions', 'id', sessionIds, { classId }) : [];
   const sessionById = new Map(sessions.map((session) => [String(session.id), session]));

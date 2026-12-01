@@ -142,23 +142,55 @@ export async function listMenuItemsForStore(classId, storeId, { includeInactive 
 }
 
 // 一次載入多個店家的菜單（避免 N+1 查詢，加速菜單顯示）。
-// 注意：Supabase/PostgREST 單次最多回傳 1000 列，若每日菜單品項累積超過 1000 筆，
-// 排序較後面的店家會「看似 0 品項」。因此這裡用 range 分頁取完所有品項。
+// 注意：Supabase/PostgREST 單次最多回傳 1000 列，若品項累積超過 1000 筆，
+// 排序較後面的店家會「看似 0 品項」。因此先 count 再「並行」分頁取完所有品項，
+// 避免逐一串列查詢造成延遲（先前串列分頁會讓每個動作都慢）。
 export async function listMenuItemsForStores(classId, storeIds, { includeInactive = true } = {}) {
   if (!storeIds || !storeIds.length) return [];
-  const rows = [];
   const PAGE = 1000;
-  let from = 0;
-  while (true) {
-    let query = supabase.from('menu_items').select('*').in('store_id', storeIds).eq('class_id', classId);
-    if (!includeInactive) query = query.eq('is_active', true);
-    query = query.order('sort_order', { ascending: true }).order('id', { ascending: true }).range(from, from + PAGE - 1);
-    const { data, error } = await query;
+  const base = () => {
+    let q = supabase.from('menu_items').in('store_id', storeIds).eq('class_id', classId);
+    if (!includeInactive) q = q.eq('is_active', true);
+    return q;
+  };
+
+  const { count, error: countError } = await base().select('id', { count: 'exact', head: true });
+  if (countError) throwDb(countError);
+  const total = count || 0;
+  if (!total) return [];
+  if (total <= PAGE) {
+    const { data, error } = await base().select('*').order('sort_order', { ascending: true }).order('id', { ascending: true });
     if (error) throwDb(error);
-    const batch = data || [];
-    rows.push(...batch);
-    if (batch.length < PAGE) break;
-    from += PAGE;
+    return data || [];
+  }
+
+  const pages = Math.ceil(total / PAGE);
+  const queries = [];
+  for (let i = 0; i < pages; i += 1) {
+    const from = i * PAGE;
+    queries.push(base().select('*').order('sort_order', { ascending: true }).order('id', { ascending: true }).range(from, from + PAGE - 1));
+  }
+  const results = await Promise.all(queries);
+  const rows = [];
+  for (const res of results) {
+    if (res.error) throwDb(res.error);
+    rows.push(...(res.data || []));
   }
   return rows;
+}
+
+// 只載入「一般品項（1970-01-01）＋指定日期品項」，用於訂餐/場次熱路徑。
+// 避免把整家店所有月份的每日菜單都撈回來（那才是拖慢啟動/每個動作的主因）。
+export async function listMenuItemsForStoresAndDates(classId, storeIds, dates, { includeInactive = true } = {}) {
+  if (!storeIds || !storeIds.length) return [];
+  const dateList = [...new Set([...(dates || []), '1970-01-01'])].filter(Boolean);
+  let query = supabase.from('menu_items').select('*')
+    .in('store_id', storeIds)
+    .eq('class_id', classId)
+    .in('menu_date', dateList);
+  if (!includeInactive) query = query.eq('is_active', true);
+  query = query.order('sort_order', { ascending: true }).order('id', { ascending: true });
+  const { data, error } = await query;
+  if (error) throwDb(error);
+  return data || [];
 }
