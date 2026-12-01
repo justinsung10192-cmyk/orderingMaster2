@@ -141,13 +141,24 @@ export async function listMenuItemsForStore(classId, storeId, { includeInactive 
   return listRows('menu_items', { classId, filters, order: 'sort_order' });
 }
 
-// 一次載入多個店家的菜單（避免 N+1 查詢，加速菜單顯示）
+// 一次載入多個店家的菜單（避免 N+1 查詢，加速菜單顯示）。
+// 注意：Supabase/PostgREST 單次最多回傳 1000 列，若每日菜單品項累積超過 1000 筆，
+// 排序較後面的店家會「看似 0 品項」。因此這裡用 range 分頁取完所有品項。
 export async function listMenuItemsForStores(classId, storeIds, { includeInactive = true } = {}) {
   if (!storeIds || !storeIds.length) return [];
-  let query = supabase.from('menu_items').select('*').in('store_id', storeIds).eq('class_id', classId);
-  if (!includeInactive) query = query.eq('is_active', true);
-  query = query.order('sort_order', { ascending: true });
-  const { data, error } = await query;
-  if (error) throwDb(error);
-  return data || [];
+  const rows = [];
+  const PAGE = 1000;
+  let from = 0;
+  while (true) {
+    let query = supabase.from('menu_items').select('*').in('store_id', storeIds).eq('class_id', classId);
+    if (!includeInactive) query = query.eq('is_active', true);
+    query = query.order('sort_order', { ascending: true }).order('id', { ascending: true }).range(from, from + PAGE - 1);
+    const { data, error } = await query;
+    if (error) throwDb(error);
+    const batch = data || [];
+    rows.push(...batch);
+    if (batch.length < PAGE) break;
+    from += PAGE;
+  }
+  return rows;
 }
